@@ -1,7 +1,7 @@
 # Gated Loops: Learning How Much to Reuse Each Block
 
 Code, results and paper for *Gated Loops: Learning How Much to Reuse Each Block* (Jakub Michałek, 2026).
-The paper is [`paper.pdf`](paper.pdf); its LaTeX source is in [`paper/`](paper/).
+The paper is on alphaXiv: https://www.alphaxiv.org/abs/2612.gated-loops-transformer-weight-reuse. A copy is in [`paper.pdf`](paper.pdf), and its LaTeX source is in [`paper/`](paper/).
 
 Running each transformer block twice with the same weights (a *loop*) adds depth without adding parameters. In our
 45M-parameter models the second pass mostly repeats the first, and the looped 12-layer model is worse than the 6-layer
@@ -89,9 +89,11 @@ which the author reviewed and revised.
 
 ```bibtex
 @misc{michalek2026gatedloops,
-  title  = {Gated Loops: Learning How Much to Reuse Each Block},
-  author = {Micha{\l}ek, Jakub},
-  year   = {2026},
-  howpublished = {\url{https://github.com/TG-TG-TG-TG-TG-TG/gated-loops}}
+  title     = {Gated Loops: Learning How Much to Reuse Each Block},
+  author    = {Micha{\l}ek, Jakub},
+  year      = {2026},
+  publisher = {alphaXiv},
+  url       = {https://www.alphaxiv.org/abs/2612.gated-loops-transformer-weight-reuse},
+  note      = {Code: \url{https://github.com/TG-TG-TG-TG-TG-TG/gated-loops}}
 }
 ```
