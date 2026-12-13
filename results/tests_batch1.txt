@@ -1,0 +1,12 @@
+[PASS] 1 sign: folded == activation in fp32 (max |diff| 1.8e-06); differs from loop (max 3.45); signs = rotate-H's signs
+[PASS] 2 sign under MXFP8: x*s @ W and x @ diag(s)W are bit-identical in forward, dgrad and wgrad (fraction differing: 0%, 0%, 0%); permute for contrast: 0.005% / 0.000% / 0.000% of outputs differ
+[PASS] 3 roth_attn: folded == explicit half-rotated reference in fp32 (max |diff| 1.7e-06, max |logit| 2.7); differs from rotate-H (3.13) and from loop (2.61)
+[PASS] 3 roth_mlp: folded == explicit half-rotated reference in fp32 (max |diff| 1.9e-06, max |logit| 2.5); differs from rotate-H (2.73) and from loop (2.89)
+[PASS] 4 loop_mup: W_o/W_2 init std 0.00577 = 0.02/sqrt(2*6) (loop: 0.00408 = 0.02/sqrt(2*12)); every residual branch x 1/2 in both passes (max |diff| vs reference 0.0e+00)
+[PASS] 5 scale_fast: Adam update of the a/b scale vectors is exactly 30x scale's (same grads, 3 steps); block-matrix updates identical
+[PASS] 6 causality bit-exact on MXFP8+cuDNN for all 5 new variants; trainable params: sign/roth_attn/roth_mlp/loop_mup = loop (44,642,816), scale_fast = scale (44,698,112)
+[PASS] 7 smoke sign      : 12 MXFP8 steps, loss 10.935 -> 7.872 (8s incl. compile)
+[PASS] 7 smoke roth_attn : 12 MXFP8 steps, loss 10.930 -> 7.857 (11s incl. compile)
+[PASS] 7 smoke roth_mlp  : 12 MXFP8 steps, loss 10.916 -> 7.876 (11s incl. compile)
+[PASS] 7 smoke loop_mup  : 12 MXFP8 steps, loss 10.925 -> 7.864 (8s incl. compile)
+[PASS] 7 smoke scale_fast: 12 MXFP8 steps, loss 10.923 -> 7.877 (9s incl. compile)

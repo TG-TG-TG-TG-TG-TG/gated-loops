@@ -1,0 +1,18 @@
+\multicolumn{7}{l}{\emph{references}}\\
+\quad base (6 layers) & 5.162 & $-$0.121 $\pm$ 0.028 & better & 1,556 & $-$82 $\pm$ 88 & tie\\
+\quad loop & 5.283 & -- & -- & 1,638 & -- & --\\
+\quad untied (12 blocks) & 5.222 & $-$0.061 $\pm$ 0.042 & tie & 2,143 & +505 $\pm$ 45 & more\\
+\multicolumn{7}{l}{\emph{rescale the second pass}}\\
+\quad scale & 5.287 & +0.004 $\pm$ 0.007 & tie & 1,526 & $-$113 $\pm$ 96 & tie\\
+\quad scale, 30$\times$ LR & 5.264 & $-$0.020 $\pm$ 0.016 & tie & 1,338 & $-$300 $\pm$ 215 & tie\\
+\quad loop, Loop-$\mu$P 1/2 & 5.273 & $-$0.011 $\pm$ 0.028 & tie & 1,607 & $-$32 $\pm$ 96 & tie\\
+\multicolumn{7}{l}{\emph{fixed basis change}}\\
+\quad permute & 5.221 & $-$0.063 $\pm$ 0.032 & tie & 1,428 & $-$211 $\pm$ 31 & fewer\\
+\quad rotate-Q & 5.218 & $-$0.065 $\pm$ 0.034 & tie & 1,458 & $-$180 $\pm$ 139 & tie\\
+\quad rotate-H & 5.213 & $-$0.071 $\pm$ 0.026 & better & 1,440 & $-$198 $\pm$ 70 & fewer\\
+\quad random signs & 5.193 & $-$0.091 $\pm$ 0.044 & better & 1,260 & $-$378 $\pm$ 136 & fewer\\
+\quad rotate-H, attention only & 5.282 & $-$0.001 $\pm$ 0.031 & tie & 1,375 & $-$263 $\pm$ 25 & fewer\\
+\quad rotate-H, MLP only & 5.223 & $-$0.061 $\pm$ 0.037 & tie & 1,647 & +8 $\pm$ 77 & tie\\
+\multicolumn{7}{l}{\emph{learned zero-init gates}}\\
+\quad gated rotate-H & 5.136 & $-$0.148 $\pm$ 0.033 & better & 1,527 & $-$111 $\pm$ 88 & tie\\
+\quad \textbf{gated loop} & 5.073 & $-$0.211 $\pm$ 0.028 & better & 1,653 & +15 $\pm$ 80 & tie\\

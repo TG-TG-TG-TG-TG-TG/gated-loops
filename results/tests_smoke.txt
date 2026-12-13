@@ -1,0 +1,7 @@
+[PASS] 7 smoke base     : 12 MXFP8 steps (mb 16), loss 10.917 -> 7.820, finite (18s incl. compile)
+[PASS] 7 smoke untied   : 12 MXFP8 steps (mb 16), loss 10.950 -> 7.852, finite (23s incl. compile)
+[PASS] 7 smoke loop     : 12 MXFP8 steps (mb 16), loss 10.923 -> 7.877, finite (21s incl. compile)
+[PASS] 7 smoke scale    : 12 MXFP8 steps (mb 16), loss 10.923 -> 7.877, finite (29s incl. compile)
+[PASS] 7 smoke permute  : 12 MXFP8 steps (mb 16), loss 10.924 -> 7.857, finite (29s incl. compile)
+[PASS] 7 smoke rotate_h : 12 MXFP8 steps (mb 16), loss 10.944 -> 7.874, finite (38s incl. compile)
+[PASS] 7 smoke rotate_q : 12 MXFP8 steps (mb 16), loss 10.890 -> 7.854, finite (29s incl. compile)

@@ -1,0 +1,569 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+\usepackage{xurl}
+\usepackage{natbib}
+\usepackage{caption}
+\usepackage{float}
+\captionsetup{font=small}
+\emergencystretch=2em
+\setcitestyle{authoryear,round}
+\input{numbers}
+\newcommand{\V}[1]{\ifcsname v@#1\endcsname\csname v@#1\endcsname\else\textbf{\textcolor{red}{??#1??}}\fi}
+\makeatletter
+\let\tabinput\@@input
+\makeatother
+
+\title{Gated Loops: Learning How Much to Reuse Each Block}
+\author{Jakub Micha\l{}ek\\Independent researcher}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Running each transformer block twice with the same weights (\emph{looping}) adds depth without adding parameters, but here
+the second pass mostly repeats the first, and a looped 12-layer model is worse than the plain 6-layer model it is
+built from. We trace a sequence of fixes for the repeated pass on a 45M-parameter language model ($d{=}512$, 6 blocks run as
+12 virtual layers, MXFP8 linear layers, 3 seeds, a paired decision rule fixed in advance). Rescaling the second pass does
+nothing. Changing the basis it reads (permutations, Hadamard or random rotations, random sign changes) helps language modelling a little
+but costs stored facts. What works is the smallest change we tried: multiply the second pass's attention and MLP outputs by
+two learned scalars per block, initialised at zero and trained with a 30$\times$ learning rate. With these 12 extra parameters
+the paired difference in validation loss against loop is \V{D40-gate_loop} nats after 40M tokens and \V{D160-gate_loop-loop}
+after 160M tokens, negative on every seed. The advantage holds steady early in training, shrinks sharply in the middle third of the longer runs and slowly after. At equal tokens and parameters the gated model is also better than the 6-layer model
+(\V{D160-gate_loop-base} at 160M), at 1.5$\times$ the compute per token; 6-layer baselines given the same initialisation or the
+same kind of learned scalars narrow this gap but do not close it (\V{D160c-gate_loop-base_init12} and
+\V{D160c-gate_loop-base_gate1}). On a
+knowledge-capacity test we detect no difference between gated loop and loop under a fixed training budget, and gated loop stores
+more than the 6-layer model. Both ingredients are needed: gates that start at 1 tie with loop, and gates that start at 0 with a normal learning rate barely
+open. The
+learned gates are mostly \emph{negative}: in blocks 2--5 the second pass subtracts about 0.8 of its MLP output, and its update
+points against the first pass's update (cosine $-0.6$ to $-0.8$), where a plain loop repeats it.
+\end{abstract}
+
+\section{Introduction}
+
+Sharing weights across depth is an old idea \citep{dehghani2019universal,lan2020albert,takase2021lessons} that is popular again
+for test-time compute, latent reasoning and parameter-efficient models
+\citep{saunshi2025reasoning,geiping2025scaling,bae2025relaxed,bae2025mor,zhu2025ouro}. Its simplest form is the \emph{loop}: apply
+the same block again. A looped block sees, on its second application, nearly the input it saw the first time, because the stream
+has only changed by the block's own update. In our models it then does nearly the same thing again: the two updates of a block
+have cosine \V{cos40-loop-mid} in blocks 2--5 after 40M training tokens (\V{cos160-loop-mid} after 160M). The extra layers act
+largely as a larger step rather than as extra depth, and the looped 12-layer model is worse than the 6-layer model it is built
+from, at equal tokens (paired difference base $-$ loop: \V{D40-base-loop} nats after 40M tokens, \V{D160-base-loop} after 160M and
+still shrinking).
+
+This paper follows one question through a sequence of experiments: \emph{what is the cheapest change that makes the second
+pass of a repeated block useful?} We tried, in order:
+\begin{enumerate}
+\item \textbf{Rescale it.} Learned per-row and per-column scales on the shared weights, with a normal or a 30$\times$ learning
+rate, and the fixed $1/N$ branch scaling of Loop-$\mu$P \citep{wang2026loopmup}. None of these differs from loop.
+\item \textbf{Change what it reads.} The second pass reads the residual stream through a fixed orthogonal transform (a permutation,
+a random Hadamard rotation, a random rotation, or a random sign change) and writes back through the inverse. These beat loop on language
+modelling by 0.06--0.09 nats but \emph{store fewer facts} in a knowledge-capacity test, and none beats the 6-layer model.
+\item \textbf{Learn how much of it to add.} Gate the second pass's attention and MLP outputs with learned scalars that start at
+zero and learn 30$\times$ faster (Figure~\ref{fig:schematic}). This \emph{gated loop} is the best model we trained.
+\end{enumerate}
+
+\paragraph{Contributions.} (i) A controlled comparison of 14 ways to use 6 blocks' worth of
+weights (one of them, untied, with 12 blocks as a reference), with identical data order,
+hyperparameters and numerics, 3 seeds each, and a paired decision rule fixed before the runs (Section~\ref{sec:screen}).
+(ii) The gated loop: 12 scalars that make the looped model clearly better than loop, confirmed in fresh 4$\times$ longer runs
+(Section~\ref{sec:long}); at equal tokens it also beats the 6-layer model and two stronger 6-layer baselines (Section~\ref{sec:basectl}), at
+1.5$\times$ their compute (Section~\ref{sec:cost}). (iii) Controls showing that the gain needs both the zero start and
+the larger gate learning rate (Sections~\ref{sec:controls} and~\ref{sec:basectl}). (iv) A description of what the gates learn: negative MLP gates and a second update that
+points against the first (Section~\ref{sec:gates}). (v) A knowledge-capacity measurement \citep{allenzhu2024physics33} in which
+we detect no difference between gated loop and loop, while the basis changes store fewer facts (Section~\ref{sec:capo}).
+
+Gating a residual branch with a zero-initialised scalar is not new: it is ReZero \citep{bachlechner2020rezero}, and closely related
+to SkipInit \citep{de2020batch} and LayerScale \citep{touvron2021going}. \citet{fang2026recursive} applies zero-initialised gates
+to the extra recursions of Mixture-of-Recursions and also observes negative gates (Section~\ref{sec:related}). What we add is a
+controlled comparison of the gate with the other ways of changing a repeated pass, separate attention and MLP gates, controls for
+the initialisation and learning rate, a measurement of what the gated pass does to the residual update, and a knowledge-capacity
+test. We make no claim beyond the scale we tested (Section~\ref{sec:limits}).
+
+\section{Gated loop}\label{sec:method}
+
+All models have $N{=}6$ physical pre-norm blocks $B_1,\dots,B_6$ (RoPE \citep{su2021roformer}, GELU MLP of width $4d$, no biases).
+Every model except the 6-layer \emph{base} runs 12 virtual layers in the order $B_1, B'_1, B_2, B'_2, \dots, B_6, B'_6$: the
+second pass of a block comes \emph{immediately} after its first pass (the ``sequence'' sharing order of \citet{takase2021lessons}).
+Every virtual layer has its own RMSNorm gains, so even loop has per-pass gains $g'$.
+
+In \textbf{loop}, $B'_i = B_i$. In \textbf{gated loop}, the second pass of block $i$ is
+\begin{align}
+x &\leftarrow x + \alpha_i\,\mathrm{Attn}_i\big(\mathrm{RMSNorm}(x;\,g'_{\mathrm{attn},i})\big),\\
+x &\leftarrow x + \beta_i\,\mathrm{MLP}_i\big(\mathrm{RMSNorm}(x;\,g'_{\mathrm{mlp},i})\big),
+\end{align}
+with the attention and MLP weights shared with the first pass, and two learned scalars $\alpha_i,\beta_i$ per block, 12 in total.
+The first pass is ungated. The scalars start at $\alpha_i=\beta_i=0$, so at initialisation the second pass is switched off and the
+model computes exactly the 6 first passes (with the 12-layer initialisation of Section~\ref{sec:setup}); they receive non-zero
+gradients from the first step. They have no weight decay, and their Adam update is multiplied by 30, i.e.\ they have 30$\times$
+the learning rate of every other parameter. The multiplier 30 was inherited from an earlier variant (scale with a fast learning
+rate, Table~\ref{tab:main}) and was not tuned for gated loop. Gated loop has the same forward FLOPs as loop (the gates are two
+scalar multiplies per block) and \V{params-gate} trainable parameters against loop's \V{params-loop}.
+
+\begin{figure}[t]
+\centering\includegraphics[width=0.85\linewidth]{figs/fig1_schematic.pdf}
+\caption{One physical block run twice. (a) Loop reapplies the attention and MLP sublayers with the same weights (own norm gains
+per pass). (b) Gated loop multiplies the second pass's attention and MLP outputs by learned scalars $\alpha_i$, $\beta_i$ that
+start at 0.}\label{fig:schematic}
+\end{figure}
+
+\paragraph{The other variants} (Table~\ref{tab:main}) are described in Appendix~\ref{app:variants}. In short: \emph{untied} has 12
+independent blocks (twice the block parameters); \emph{scale} rescales the rows and columns of the shared matrices with learned
+vectors; \emph{permute}, \emph{rotate-Q}, \emph{rotate-H} and \emph{random signs} let the second pass read $xR$ and write back through
+$R^{\top}$ for a fixed orthogonal $R$ (a permutation, a random orthogonal matrix, a randomised Hadamard matrix, a random diagonal
+of $\pm1$), folded into the weights so that they cost the same as loop; the ``attention only'' and ``MLP only'' versions rotate
+one sublayer and loop the other; \emph{gated rotate-H} puts the same gates on rotate-H's second pass.
+
+\section{Setup}\label{sec:setup}
+
+\paragraph{Model and data.} $d{=}512$, 8 heads, context 1024, GPT-2 BPE vocabulary (50,304 padded), tied embeddings. Weights are
+initialised from $\mathcal N(0,0.02)$, with the two output projections ($W_o$, $W_2$) scaled by $1/\sqrt{2L}$ where $L$ is the
+number of \emph{virtual} layers: $L{=}12$ for all 12-layer variants and $L{=}6$ for base. Loop and the basis-change variants have
+\V{params-loop} trainable parameters (gated loop 12 more, scale 55,296 more, untied \V{params-untied}, base \V{params-base}), of which \V{params-emb}M are the tied
+embedding. Training data are the 160M cached tokens of FineWeb-Edu \texttt{sample-10BT} \citep{penedo2024fineweb}; validation is
+5.0M held-out tokens, and an out-of-domain (OOD) set is 2.0M tokens of Polish Wikipedia. The order of training rows is a
+permutation drawn from the run seed only, so every variant at a given seed sees identical batches; this is what makes paired
+comparisons across variants meaningful.
+
+\paragraph{Training.} Batches of 64 sequences (65,536 tokens) as 4 accumulated microbatches. AdamW \citep{loshchilov2019decoupled}
+with $\beta{=}(0.9,0.95)$, weight decay 0.1 on matrices only, global-norm clipping at 1.0, 2\% linear warm-up and cosine decay to
+10\% of the peak. The peak learning rate $6\times10^{-4}$ was chosen by a sweep on loop and untied and used for every variant; we did
+not tune per variant (Section~\ref{sec:lr} checks larger rates for base, loop and gated loop). At $3\times10^{-4}$ loop, base and rotate-H were all worse, by \V{lr3-loop}, \V{lr3-base} and
+\V{lr3-rotate_h} nats per seed. The \emph{screen} trains 40M tokens (610 steps); the \emph{long runs} train 160M tokens (2,441
+steps), the whole training file, so no token is seen twice.
+
+\paragraph{Numerics.} Every linear layer of the language model (Q, K, V, O, both MLP matrices and the LM head) runs as an MXFP8 GEMM
+\citep{rouhani2023microscaling} (e4m3 values with one shared ue8m0 scale per 32 elements, FP32 accumulation) in the forward pass and
+in both backward GEMMs, through \texttt{jax.nn.scaled\_dot\_general}. Attention uses the cuDNN flash kernel
+\citep{dao2022flashattention} in BF16. Master weights, optimizer state, norms, gates, the residual stream and the loss are FP32.
+The knowledge-capacity models (Section~\ref{sec:capo}) are trained in BF16; see there. All runs use one RTX 5070 Ti.
+
+\paragraph{Correctness tests} (all pass; logs released). With $\alpha_i=\beta_i=1$ the gated model's logits equal loop's with the
+same weights exactly. At initialisation the second pass has no effect (changing every second-pass norm gain leaves the logits
+bit-identical) while every gate receives a non-zero gradient. The gate update is exactly 30$\times$ that of the 1$\times$ control
+with every other update identical, and the gates have no weight decay. Causality holds bit-exactly on the MXFP8 + cuDNN path with
+non-zero gates. The model code was extended between rounds; at a fixed seed the current code reproduces the parameters and fp32
+logits of every earlier variant exactly, against the code as it was before each extension.
+
+\paragraph{Statistics.} For two variants $X$, $Y$ and seed $s$ we take the paired difference $\delta_s = L_X(s) - L_Y(s)$ of the
+final validation loss (all 5M tokens). We say a difference \emph{passes our rule} (and call the
+better variant better) only if $|\bar\delta| > 2\,\mathrm{sd}(\delta)$ (sample sd)
+\emph{and} all seeds have the same sign; otherwise it is a \emph{tie}. This rule was fixed before the first runs. With 3 seeds it
+amounts to $t > 3.46$ plus sign agreement; it is a screening rule, not a formal test (the two-sided 5\% critical value with 2
+degrees of freedom is 4.30). Every run in Tables~\ref{tab:main}--\ref{tab:long} has seeds 0, 1 and 2.
+
+\paragraph{Order of experiments.} The screen was run in three rounds over two days: loop, base, untied, scale and the
+rotations first; then random signs, the one-sublayer rotations, Loop-$\mu$P and the fast-LR scale; then the gated variants and their
+controls. The long runs of loop, gated loop and base were decided after the screen. The two stronger 6-layer baselines of
+Section~\ref{sec:basectl} and the learning-rate check (Section~\ref{sec:lr}) came last, on the third day. Gated loop is the best of the configurations we screened, so its screen margin may be inflated by selection; the long runs are new training runs and serve as the confirmation, although
+they reuse seeds 0--2 and therefore the same data orders.
+
+\section{Results}
+
+\subsection{The screen: what helps a repeated block}\label{sec:screen}
+
+\begin{table}[t]
+\centering\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lcccccc}
+\toprule
+ & \multicolumn{3}{c}{language model, 40M tokens} & \multicolumn{3}{c}{Capo, k bits stored}\\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+variant & val loss & $\Delta$ vs loop & verdict & bits & $\Delta$ vs loop & verdict\\
+\midrule
+\tabinput tables/main.tex
+\bottomrule
+\end{tabular}
+\caption{The screen. Language model: final validation loss after 40M tokens (mean of 3 seeds) and the paired difference to loop
+(mean $\pm$ sd over seeds; negative is better). Capo: bits of synthetic facts stored by a $d{=}128$ model of the same variant
+(Section~\ref{sec:capo}; mean of 3 seeds, thousands; positive is more). Verdicts use the rule of Section~\ref{sec:setup}. Untied
+has 1.42$\times$ (LM) and 1.67$\times$ (Capo) the trainable parameters of the tied variants; base has the same parameters as loop
+and 0.67$\times$ its compute per token.}\label{tab:main}
+\end{table}
+
+\begin{figure}[t]
+\centering\includegraphics[width=\linewidth]{figs/fig2_evolution.pdf}
+\caption{Paired difference to loop at the same seed, for language-model loss (left) and Capo bits (right). Dots: seeds; diamonds:
+mean $\pm 2$ sd, so a bar that excludes 0 with all dots on one side passes our rule. Dotted lines separate the groups of
+Table~\ref{tab:main}.}\label{fig:evolution}
+\end{figure}
+
+Table~\ref{tab:main} and Figure~\ref{fig:evolution} give the screen.
+
+\paragraph{Loop is the worst way to use 12 layers.} The 6-layer base model is better than loop (paired difference \V{D40-base} $\pm$
+\V{D40-base-sd} nats, passes our rule), at the same parameters and two thirds of the compute. Even the untied model, with twice the block parameters, is worse than
+base (\V{D40-untied-base} nats, passes our rule). At this budget, 12 layers are not better than 6 unless something else changes.
+
+\paragraph{Rescaling does nothing.} Learned row and column scales tie with loop at either learning rate, and so does the fixed
+$1/2$ branch scaling of Loop-$\mu$P. With a normal learning rate the scales barely move; with 30$\times$ they move but do not help.
+
+\paragraph{Changing the basis helps language modelling a little, and costs facts.} All four basis changes beat loop on every
+seed, by 0.06--0.09 nats on average; rotate-H (\V{D40-rotate_h}) and random signs (\V{D40-sign}) pass our rule. They make the second update
+nearly orthogonal to the first (cosine \V{cos40-rotate_h-mid} in blocks 2--5 for rotate-H) instead of repeating it. The gain comes
+from the MLP: rotating only the MLP sublayer gives the same loss as rotating both (\V{D40-roth_mlp-rotate_h}, tie), and rotating only
+attention gives none (\V{D40-roth_attn}). But on the knowledge-capacity test permute, rotate-H, random signs and the attention-only
+rotation all store \emph{fewer} facts than loop (Section~\ref{sec:capo}), and no basis change reaches base on language modelling.
+
+\paragraph{Gating works.} The paired difference of gated loop is \V{D40-gate_loop} $\pm$
+\V{D40-gate_loop-sd} nats against loop (seeds \V{D40-gate_loop-seeds}), \V{D40-gate_loop-base} $\pm$ \V{D40-gate_loop-base-sd}
+against base and \V{D40-gate_loop-untied} against untied: better than all three, by our rule. Gating rotate-H's second pass also helps (\V{D40-gate_roth-rotate_h} against rotate-H), but the
+result is worse than gated loop by \V{D40-gate_roth-gate_loop} (passes our rule), and its gates stay near zero (all within
+$\pm$\V{gR-absmax}; MLP gates within $\pm$\V{gR-mlp-absmax}): the model switches the rotated pass almost off rather than use it.
+
+\subsection{What makes the gate work}\label{sec:controls}
+
+\begin{table}[t]
+\centering\small
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{lcccccc}
+\toprule
+variant & init & LR & val loss & $\Delta$ vs loop & $\Delta$ vs base & $\Delta$ vs gated loop\\
+\midrule
+\tabinput tables/controls.tex
+\bottomrule
+\end{tabular}}
+\caption{Gate controls, language model, 40M tokens, 3 seeds (verdicts in brackets).}\label{tab:controls}
+\end{table}
+
+Gated loop changes two things at once: the gates start at 0, and they learn 30$\times$ faster. Table~\ref{tab:controls} separates
+them. Gates that start at 1 (so that the model starts as loop) with the same 30$\times$ learning rate tie with loop
+(\V{D40-gate1_loop}) and are worse than base (\V{D40-gate1_loop-base}). Gates that start at 0 with a normal learning rate beat loop
+(\V{D40-gate_loop_lr1}) and base (\V{D40-gate_loop_lr1-base}), both pass our rule, but as the next paragraph shows, this is because they
+switch the loop off, not because the second pass helps. Removing the 30$\times$ learning rate costs
+\V{D40-gate_loop_lr1-gate_loop} nats (passes our rule, sd below 0.001).
+
+The 1$\times$ control is informative in another way. Its gates never leave $\pm$\V{gL1-absmax}, and the second pass contributes only
+\V{nr40-gate_loop_lr1-all} of the first pass's update norm; this model is, in effect, a 6-layer model with the 12-layer
+initialisation and 1.5$\times$ the compute. That it still beats base (\V{D40-gate_loop_lr1-base}) points at the initialisation, and
+Section~\ref{sec:basectl} confirms it: a 6-layer model with the 12-layer initialisation ties with this control
+(\V{D40c-gate_loop_lr1-base_init12}; seeds \V{D40c-gate_loop_lr1-base_init12-seeds}).
+
+\subsection{Longer training}\label{sec:long}
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{lcccccc}
+\toprule
+variant & seed 0 & seed 1 & seed 2 & mean $\pm$ sd & OOD (pl) & tokens/s\\
+\midrule
+\tabinput tables/long.tex
+\bottomrule
+\end{tabular}
+
+\vspace{6pt}
+\begin{tabular}{lcccc}
+\toprule
+pair & mean $\Delta$ $\pm$ sd & per seed & $|\bar\delta|/\mathrm{sd}$ & verdict\\
+\midrule
+\tabinput tables/longpairs.tex
+\bottomrule
+\end{tabular}
+\caption{Long runs: 160M tokens (the whole training file), 3 seeds. Top: final validation loss per seed, Polish-Wikipedia loss
+(mean) and median training throughput. Bottom: paired differences.}\label{tab:long}
+\end{table}
+
+\begin{figure}[t]
+\centering\includegraphics[width=\linewidth]{figs/fig3_long.pdf}
+\caption{Long runs. Left: validation loss on the first 1M validation tokens, evaluated every 16M training tokens (mean and range
+over seeds). Right: paired differences over training (mean and range).}\label{fig:long}
+\end{figure}
+
+We trained loop, gated loop and base for 160M tokens, 4$\times$ the screen, with 3 seeds each (Table~\ref{tab:long},
+Figure~\ref{fig:long}). Gated loop is again the best: \V{D160-gate_loop-loop} $\pm$ \V{D160-gate_loop-loop-sd} nats against loop
+(seeds \V{D160-gate_loop-loop-seeds}) and \V{D160-gate_loop-base} $\pm$ \V{D160-gate_loop-base-sd} against base, both pass our rule (at $6\times10^{-4}$; at $9\times10^{-4}$ it is \V{LR160-9em4-gate_loop-base}, Section~\ref{sec:lr}). Base
+still beats loop (\V{D160-base-loop}, passes our rule). Out of domain, on Polish Wikipedia, gated loop is also better than loop (\V{ood160-gate_loop-loop}) and base
+(\V{ood160-gate_loop-base}) on every seed; base against loop is mixed (\V{ood160-base-loop-seeds}).
+
+The margins are smaller than in the screen. Within the long runs, gated loop leads loop by \V{gap-first} nats after
+\V{gap-first-tok}M tokens and by \V{gap-last} at the end (both on the 1M-token periodic evaluation); the lead stays flat up to
+48M tokens, shrinks sharply between 48M and 80M, and then only slowly over the last third (\V{gap-23} at \V{gap-23-tok}M). Its lead over base is steadier (\V{gapb-first} at the first evaluation, at most
+\V{gapb-max} at \V{gapb-max-tok}M, \V{gapb-last} at the end), while base's lead over loop shrinks from \V{gbl-first} to
+\V{gbl-last}. These curves share one cosine schedule, and the 40M screen used a different, shorter one, so neither the screen
+margins nor the early points of the long runs are schedule-matched to the final values. We do not extrapolate the trend; with
+more data the gap to loop may keep shrinking.
+
+\subsection{Stronger 6-layer baselines}\label{sec:basectl}
+
+\begin{table}[t]
+\centering\small
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{lcccccc}
+\toprule
+ & \multicolumn{3}{c}{40M tokens} & \multicolumn{3}{c}{160M tokens}\\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+model & val loss & $\Delta$ vs base & gated loop $-$ model & val loss & $\Delta$ vs base & gated loop $-$ model\\
+\midrule
+\tabinput tables/basectl.tex
+\bottomrule
+\end{tabular}}
+\caption{Gated loop against two stronger 6-layer baselines (mean of 3 seeds; paired differences, negative is better for the
+first-named model). Every difference except base with the 12-layer initialisation at 160M passes our rule.}\label{tab:basectl}
+\end{table}
+
+Besides the second pass, two things separate gated loop from base: its output projections start $1/\sqrt2$ smaller (the
+12-layer initialisation), and it has learned residual scalars with a 30$\times$ learning rate. Either could help a 6-layer model
+on its own. We therefore trained two more 6-layer models with the screen and long-run protocols, 3 seeds each; they were run
+in the last round (Section~\ref{sec:setup}). \emph{Base, 12-layer init} is base with $W_o$ and $W_2$ initialised for $L{=}12$ (the
+same random draws, scaled by $1/\sqrt2$). \emph{Base + scalars} multiplies every attention and MLP output by a learned scalar that
+starts at 1, with the gates' 30$\times$ learning rate and no weight decay (12 parameters, as in gated loop). Tests confirm that
+base + scalars equals base exactly at initialisation and that its scalars get exactly 30$\times$ the update.
+
+Table~\ref{tab:basectl} gives the result. After 40M tokens both changes help base (\V{D40c-base_init12-base} and
+\V{D40c-base_gate1-base}, both pass our rule). After 160M tokens the initialisation no longer matters (\V{D160c-base_init12-base}, a tie;
+seeds \V{D160c-base_init12-base-seeds}) and the scalars' gain has shrunk to \V{D160c-base_gate1-base} (passes our rule). Gated loop is better
+than both on every seed at both budgets: by \V{D160c-gate_loop-base_init12} and \V{D160c-gate_loop-base_gate1} after 160M tokens
+(seeds \V{D160c-gate_loop-base_init12-seeds} and \V{D160c-gate_loop-base_gate1-seeds}). So at the longer budget almost none of
+gated loop's lead over base comes from the initialisation; about a third of it is matched by fast residual scalars on a model
+without a loop, and the rest needs the second pass. Out of domain, gated loop beats both baselines on every seed after 40M tokens,
+but not after 160M (seeds \V{ood160c-gate_loop-base_init12-seeds} and \V{ood160c-gate_loop-base_gate1-seeds}). The scalars of base
++ scalars stay positive (\V{gB-range}); only the scalars on a repeated pass learn to go negative.
+
+\subsection{Learning rate}\label{sec:lr}
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{lcccccc}
+\toprule
+ & \multicolumn{4}{c}{40M tokens} & \multicolumn{2}{c}{160M tokens}\\
+\cmidrule(lr){2-5}\cmidrule(lr){6-7}
+peak LR & $3\times10^{-4}$ & $6\times10^{-4}$ & $9\times10^{-4}$ & $1.2\times10^{-3}$ & $6\times10^{-4}$ & $9\times10^{-4}$\\
+\midrule
+\tabinput tables/lr.tex
+\bottomrule
+\end{tabular}
+\caption{Validation loss after 40M and 160M tokens against the peak learning rate (mean of seeds 0--2; -- not run). $6\times10^{-4}$ is the rate used everywhere else in this paper.}\label{tab:lr}
+\end{table}
+
+Our learning rate was chosen on loop and untied (Section~\ref{sec:setup}). A model with half the depth may prefer a larger
+one, so we also trained base, loop and gated loop at $9\times10^{-4}$ and $1.2\times10^{-3}$ on the
+40M screen, and base and gated loop at $9\times10^{-4}$ for 160M tokens, 3 seeds each (Table~\ref{tab:lr}). We did not train
+loop at 160M with $9\times10^{-4}$, because at 40M it got worse with the larger rate.
+
+Base does prefer the larger rate: going from $6\times10^{-4}$ to $9\times10^{-4}$ changes its loss after 40M tokens by
+\V{LR40-base-9vs6} nats, which is enough to tie with gated loop at $6\times10^{-4}$ (\V{LR40-g6-b9}; seeds
+\V{LR40-g6-b9-seeds}). Gated loop gains more from the same change (\V{LR40-gate_loop-9vs6}; the paired difference of the two gains is \V{LR40-did}, seeds \V{LR40-did-seeds}), so at $9\times10^{-4}$ gated loop $-$ base
+is \V{LR40-9em4-gate_loop-base} (seeds \V{LR40-9em4-gate_loop-base-seeds}). Loop gets worse (\V{LR40-loop-9vs6}). So on the 40M screen gating also lets the looped model use a larger rate: with each model at its
+best tested rate (\V{LR40-best-loop} for loop, \V{LR40-best-gate_loop} for gated loop), gated loop $-$ loop is \V{LR40-best-gate_loop-loop}
+(seeds \V{LR40-best-gate_loop-loop-seeds}), against \V{D40-gate_loop} at $6\times10^{-4}$. This is an observation at 40M tokens only, since we did not train loop at
+$9\times10^{-4}$ for 160M tokens.
+At $1.2\times10^{-3}$ base and gated loop are worse than at $9\times10^{-4}$ on every seed, and loop on average (one of its three seeds is better). So the comparisons at
+$6\times10^{-4}$ in the rest of the paper, if anything, understate gated loop's lead over base at 40M tokens. At 160M tokens both gain about the same from $9\times10^{-4}$ (base \V{LR160-base-9vs6}, gated loop
+\V{LR160-gate_loop-9vs6}), and gated loop $-$ base is \V{LR160-9em4-gate_loop-base} (seeds
+\V{LR160-9em4-gate_loop-base-seeds}), close to the \V{D160-gate_loop-base} at $6\times10^{-4}$. The larger rate helps both
+models but does not change their comparison at 160M.
+
+\subsection{What the gates learn}\label{sec:gates}
+
+\begin{figure}[t]
+\centering\includegraphics[width=\linewidth]{figs/fig4_gates.pdf}
+\caption{(a) Learned gates of gated loop at the end of training, per block (mean over seeds; small markers are seeds), after 40M
+and 160M tokens. (b) Mean per-token cosine between the first and the second residual update of each block, on 64 validation
+sequences. (c) Ratio of their mean norms. In (a) circles are 40M and squares
+160M; in (b) and (c) dashed lines are 40M and solid lines 160M.}\label{fig:gates}
+\end{figure}
+
+Figure~\ref{fig:gates}a and Appendix Table~\ref{tab:gates} give the learned gates. The main pattern holds in every run:
+\begin{itemize}
+\item \textbf{The MLP gates of blocks 2--5 are negative}, from \V{g40-mlp-mid} after 40M tokens and from \V{g160-mlp-mid} after 160M.
+The second pass subtracts most of its own MLP output.
+\item \textbf{The last block's MLP gate is positive} (\V{g40-mlp-b6} at 40M, \V{g160-mlp-b6} at 160M) and grows with training;
+its attention gate is near zero at 40M.
+\item \textbf{The attention gates} are small and of mixed sign after 40M tokens (\V{g40-attn-range}). After 160M tokens those of
+blocks 1--4 are mostly negative as well (block 1 reaches \V{g160-attn-b1}), and in seed 0, block 6's attention gate (+2.11) is the largest
+gate in any run. One long run (seed 2) has a positive attention gate in block 2 (+0.38) and a negative one in block 6,
+where the other two have the opposite signs.
+\end{itemize}
+The capacity models also learn negative MLP gates (\V{gC-mlp}), but in every block including the last
+(Appendix Table~\ref{tab:gates}).
+
+The effect on the residual stream (Figure~\ref{fig:gates}b,c) is the opposite of loop's. In loop, the second update of blocks 2--5
+points the same way as the first (cosine \V{cos40-loop-mid} after 40M tokens, \V{cos160-loop-mid} after 160M, where block 2 has
+fallen most) at \V{nr40-loop-mid} (\V{nr160-loop-mid}) of its norm: the second pass largely repeats the first. In gated loop it
+points the other way (cosine \V{cos40-gate_loop-mid} after 40M, \V{cos160-gate_loop-mid} after 160M) at \V{nr40-gate_loop-mid}
+(\V{nr160-gate_loop-mid}) of its norm: the second pass partly cancels the first, and what is left is a smaller update in a different
+direction. The last block is the exception in both models. We describe this; we have not shown why it helps.
+
+Gates that start at 1 end up elsewhere (Appendix Table~\ref{tab:gates}): the MLP gates of blocks 2--3 do turn negative
+(\V{g1-mlp-b23}), but blocks 5--6 grow to \V{g1-b56}, and that model ties with loop. Starting at zero leaves each gate free to
+take either sign from the first step; whether that is why it works, we have not tested.
+
+\subsection{Knowledge capacity}\label{sec:capo}
+
+Does gating trade stored knowledge for language-modelling loss, as the basis changes do? Following \citet{allenzhu2024physics33},
+and the \emph{Capo} task of \citet{allenzhu2025physics41}, we measure how many bits of synthetic facts a model holds after a fixed
+amount of training; we call this test Capo below.
+
+\paragraph{Setup.} 50,000 synthetic people, each with a unique three-token name and 8 independent, uniformly random attributes
+(birth month, day, year and city, university, major, employer, work city): \V{capo-max}M bits in total. Each biography states all
+8 facts in 6 sentences with randomly chosen templates and sentence order, and each person is seen exactly 100 times. For every
+person and attribute we read the model's probability of the true value at its position in a canonical sentence, renormalised over
+the attribute's value set, and count $\log_2|S| + \log_2 p$; we sum over people and attributes. The models are the same variants at
+$d{=}128$ with 4 physical blocks (8 virtual layers; base 4), a word-level vocabulary of 3,072 tokens, AdamW at peak LR
+$2\times10^{-3}$, batch 512, 9,765 steps; gated variants use the same gates (8 here), zero initialisation and 30$\times$ learning rate.
+Gated loop has \V{capo-params-gate} trainable parameters, loop \V{capo-params-loop}, untied \V{capo-params-untied}. These models are
+trained in BF16 and scored in FP32: at this width MXFP8 is slower than BF16 on our GPU and stores fewer bits (loop
+\V{capomx-loop}M bits in MXFP8 against \V{capobf-loop}M in BF16). Appendix~\ref{app:capo} lists how our protocol differs from
+\citet{allenzhu2024physics33}.
+
+\paragraph{Result.} We detect no difference between gated loop and loop (\V{DC-gate_loop} $\pm$ \V{DC-gate_loop-sd} thousand bits, seeds
+\V{DC-gate_loop-seeds}: a tie), and gated loop stores more than base (\V{DC-gate_loop-base} $\pm$ \V{DC-gate_loop-base-sd},
+passes our rule), about \V{C-gate_loop-bpp} bits per trainable parameter. The basis changes are worse: rotate-H stores \V{DC-rotate_h},
+random signs \V{DC-sign} and attention-only rotate-H \V{DC-roth_attn} thousand bits against loop (all pass our rule), while the MLP-only rotation
+ties with loop (\V{DC-roth_mlp}). Gated rotate-H stores fewer facts than gated loop (\V{DC-gate_roth-gate_loop}, passes our rule). Every basis change that passes our rule rotates the second pass's attention, while the MLP-only rotation does not lose facts;
+rotate-Q (\V{DC-rotate_q}) and gated rotate-H against loop (\V{DC-gate_roth}) are ties.
+Untied stores the most in total (\V{DC-untied}) but has 1.67$\times$ the parameters and fewer bits per parameter
+(\V{C-untied-bpp} against loop's \V{C-loop-bpp}). All models are still learning at the end of the budget, so this ranks
+acquisition speed under a fixed budget, not capacity at convergence.
+
+\subsection{Cost}\label{sec:cost}
+
+Gated loop costs the same as loop: \V{flops-loop} forward MFLOP per token against base's \V{flops-base} (1.49$\times$). We count
+matrix multiplications and attention analytically: one pass through a block costs \V{flops-pass} MFLOP per token and the LM head \V{flops-head},
+so the six extra passes are the whole difference. Counting training as three times the forward pass (an estimate), one long run
+costs about \V{pf160-base} PFLOP for base and \V{pf160-loop} PFLOP for loop or gated loop; with that compute base could have trained on about
+\V{eqtok160-base}M tokens. The gates themselves cost little: gated loop has a
+measured throughput of \V{tok160-gate_loop}k tokens/s against loop's \V{tok160-loop}k and base's \V{tok160-base}k in the long runs
+(\V{wall160-gate_loop}, \V{wall160-loop} and \V{wall160-base} minutes per run). All comparisons in this paper are at equal tokens and
+equal parameters, not equal compute: at equal compute base would see about 1.5$\times$ more tokens. Our prepared training file holds exactly
+160M tokens; we did not prepare more data or run base longer, so we do not know whether gated loop would still beat base at
+equal compute. Gated loop's case rests on parameters: it is the best model we found for a fixed number of stored weights.
+
+\section{Related work}\label{sec:related}
+
+\paragraph{Zero-initialised residual scalars.} ReZero \citep{bachlechner2020rezero} multiplies every residual branch by a scalar
+that starts at zero, so that deep networks start as the identity; SkipInit \citep{de2020batch} and the per-channel LayerScale of
+\citet{touvron2021going} use the same idea with small or zero initial scales. Our gate is ReZero applied only to the repeated pass,
+with separate attention and MLP gates and a larger learning rate. The closest work we know is a manuscript by \citet{fang2026recursive}, released with
+its code \citep{morresidualgates}. It gates the whole update of every \emph{extra} recursion in token-choice Mixture-of-Recursions
+\citep{bae2025mor} with zero-initialised scalars (per layer and recursion, or shared per recursion), trained in their own AdamW group
+without weight decay at the backbone learning rate, on a 360M-configuration model with one seed. It reports lower loss than
+token-choice MoR and also finds that some gates become negative. Our setting differs: a plain loop without routing, each block
+repeated immediately, separate attention and MLP gates, a 30$\times$ gate learning rate, three seeds, controls that start the
+gates at 1 or use the normal learning rate, the comparison with rescaled and rotated second passes, the cosine between the two
+updates, and the capacity test.
+
+\paragraph{Looped and recursive transformers.} Universal Transformers \citep{dehghani2019universal} and ALBERT \citep{lan2020albert}
+share all layers; \citet{takase2021lessons} compare sharing orders. MobileLLM \citep{liu2024mobilellm} uses exactly our order,
+repeating each block immediately, in 125M- and 350M-parameter models, and reports a small gain in zero-shot accuracy over the
+unshared model of the same size, the opposite of our loop $<$ base. They trained on 0.25T--1T tokens, over a thousand times our budget,
+and our base $-$ loop gap shrinks from \V{gbl-first} to \V{gbl-last} nats over the long runs, so the two results may simply sit at
+different points of the same trend; we have not tested this. Relaxed Recursive Transformers \citep{bae2025relaxed} untie the
+loop with per-layer LoRA; Mixture-of-Recursions \citep{bae2025mor} chooses the recursion depth per token; looping is used for
+latent reasoning and test-time compute by \citet{saunshi2025reasoning}, \citet{geiping2025scaling} and \citet{zhu2025ouro}. Several
+recent papers change how a loop's updates enter the residual stream: Loop-$\mu$P \citep{wang2026loopmup} scales each looped branch
+by a fixed $1/N$ (our Loop-$\mu$P variant, which ties with loop here); Hyperloop Transformers \citep{zeitoun2026hyperloop} mix
+several residual streams with learned hyper-connections after each loop; Loopback \citep{ouyang2026loopback} and LoopRes
+\citep{zhao2026loopres} let later loops read earlier updates or loop outputs separately. These loop a stack of layers several times,
+while we repeat each block once, immediately; we did not compare against them.
+
+\paragraph{Basis changes.} Our rotated second passes borrow folded random Hadamard rotations from quantisation
+\citep{ashkboos2024quarot}, where they leave the function unchanged; here they change it, because the residual stream is not
+rotated.
+
+\section{Limitations}\label{sec:limits}
+\begin{itemize}
+\item \textbf{Scale.} One model size (45M parameters, 19M in blocks), at most 160M training tokens, 3 seeds. The gap to loop
+shrank from the screen to the long runs, and we cannot say where it ends.
+\item \textbf{Equal tokens, not equal compute.} Gated loop and loop cost 1.49$\times$ base per token (Section~\ref{sec:cost}).
+\item \textbf{Baselines.} Our strongest 6-layer baselines (Section~\ref{sec:basectl}) control for the initialisation and for
+learned residual scalars at equal tokens; we did not train a 6-layer model for 1.5$\times$ the tokens or a wider model at equal
+compute.
+\item \textbf{One sharing order and two passes.} Each block's second pass follows its first directly. We did not test the cycle
+order ($B_1..B_6,B_1..B_6$), more than two passes, or gates under a loop of a whole stack.
+\item \textbf{Hyperparameters.} One learning rate for all variants, chosen on loop and untied. Only base, loop and gated loop were
+also trained at other rates (Section~\ref{sec:lr}), and loop only on the 40M screen. Base and gated loop both gain from a larger rate, so our absolute
+losses are not each model's best; the comparison between them did not change at 160M. The other variants may rank differently at their own best rates. The gate
+multiplier (30$\times$) was not tuned, and the gate controls were run on the 40M screen only, on language modelling only.
+\item \textbf{Selection.} Gated loop was the best of the screened configurations; its screen margin is optimistic, and the long runs reuse
+the same seeds and data orders.
+\item \textbf{Capo} uses one size ($d{=}128$), one data size, 100 exposures and a budget at which all models are still learning; the
+LM and Capo models use different numerics (MXFP8 and BF16).
+\item \textbf{Reasoning.} We also built an in-context multi-hop task to test whether the second pass adds reasoning depth. Loop,
+the calibration model, did not learn it above chance in any of three versions of the task (seed 0), so we ran no other model on it
+and report no reasoning result.
+\end{itemize}
+
+\section{Conclusion}
+A looped block's second pass, left alone, mostly repeats the first, and in our setting a looped model is worse than the shallower
+model it is built from. Rescaling the repeat does not fix this; reading the stream in another basis helps language modelling a
+little but costs stored facts. Two scalars per block, started at zero and trained with a
+30$\times$ learning rate, fix it: the gated loop is the best model we trained at equal
+parameters and tokens, after 40M and after 160M tokens, it beats 6-layer models given the same initialisation or the same kind of
+learned scalars, and in a knowledge-capacity test we detect no difference from loop. It learns to subtract most of its
+repeated MLP update rather than add it. Whether the gain survives at larger scale, at equal compute and under other looping
+schedules is the obvious next question.
+
+\paragraph{Acknowledgements.} The author conceived the study and its hypotheses, designed the experimental protocol (the
+variants, the paired multi-seed decision rule, equal budgets with no per-variant tuning, MXFP8 training), decided which results
+to follow up and which to drop, and is responsible for the paper. Claude (Anthropic) was used as a research assistant: it
+implemented the code to the author's specification, ran the training jobs and drafted the text, which the author reviewed and
+revised through several rounds.
+
+\paragraph{Reproducibility.} Code (\texttt{model.py}, \texttt{train.py}, \texttt{capo.py}, the test scripts), per-run JSON results
+with full loss curves and learned gates, and \texttt{make\_all.py}, which generates every table, figure and number in this paper from
+those files, are at \url{https://github.com/TG-TG-TG-TG-TG-TG/gated-loops}.
+
+\bibliographystyle{plainnat}
+\bibliography{refs}
+
+\appendix
+
+\section{Variants}\label{app:variants}
+For the variants with a basis change the second pass computes $x \leftarrow x + \big(B_i(xR) - xR\big)R^{\top}$ with a fixed orthogonal
+$R$ per block (drawn from a seed independent of the run seed): \textbf{permute}, a random permutation; \textbf{rotate-H},
+$H\,\mathrm{diag}(s)/\sqrt d$ with $H$ Walsh--Hadamard and $s$ random signs; \textbf{rotate-Q}, the Q factor of a Gaussian matrix;
+\textbf{random signs}, $\mathrm{diag}(s)$. Because the RMS normalisation is invariant under orthogonal $R$ ($\mathrm{rms}(xR)=\mathrm{rms}(x)$), the second pass's norm gain
+and $R$ are folded together into the input projections ($R\,\mathrm{diag}(g)\,W$) and $R^{\top}$ into the output projections once
+per optimizer step, so these variants cost the same per token as loop.
+\textbf{Attention only} and \textbf{MLP only} apply rotate-H's $R$ to one sublayer of the second pass and loop the other.
+\textbf{Scale} replaces each shared matrix $W$ in the second pass by $\mathrm{diag}(a)\,W\,\mathrm{diag}(b)$ with learned vectors
+initialised to 1 (55k parameters; no weight decay), at the base learning rate or 30$\times$ it. \textbf{Loop-$\mu$P 1/2} multiplies
+every residual branch in both passes by $1/2$ and initialises the output projections as for 6 layers, following the fixed scaling of
+\citet{wang2026loopmup} with $N{=}2$.
+
+\section{Per-seed results}
+\begin{table}[H]
+\centering\small
+\begin{tabular}{lcccccc}
+\toprule
+ & \multicolumn{3}{c}{LM val loss, 40M} & \multicolumn{3}{c}{Capo, k bits}\\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+variant & s0 & s1 & s2 & s0 & s1 & s2\\
+\midrule
+\tabinput tables/perseed.tex
+\bottomrule
+\end{tabular}
+\caption{Every screen run. Capo bits are re-scored in FP32. The gate controls were not run on Capo.}
+\end{table}
+
+\section{Learned gates}
+\begin{table}[H]
+\centering\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lcccccc}
+\toprule
+run & block 1 & block 2 & block 3 & block 4 & block 5 & block 6\\
+\midrule
+\tabinput tables/gates.tex
+\bottomrule
+\end{tabular}
+\caption{Final gates $\alpha_i / \beta_i$ (attention / MLP) per block and seed. ``Capo'' models have 4 blocks.}\label{tab:gates}
+\end{table}
+
+\section{Capo protocol}\label{app:capo}
+Compared with \citet{allenzhu2024physics33}: we use 8 independent attributes (53.2 bits per person) instead of their 6 plus gender;
+our bit count renormalises each attribute's probability over its value set, which can only be larger than their full-vocabulary
+probability (the two differed by under 1\% where we logged both), and we exclude their name term; we put one biography in each
+64-token row with a word-level vocabulary rather than packing GPT-2-tokenised text into 512-token windows; and our optimisation
+budget (100 exposures, LR $2\times10^{-3}$, batch 512) is below the one they recommend, so all models are still learning when
+training stops. Attention at length 63 uses XLA's materialised softmax.
+
+\end{document}

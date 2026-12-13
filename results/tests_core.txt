@@ -1,0 +1,18 @@
+[PASS] 1 loop second pass == block called twice with same W (max |diff| 0.0e+00)
+[PASS] 3 permute: folded == activation in fp32, max |diff| 1.9e-06 (max |logit| 2.60)
+[PASS] 3 rotate_h: folded == activation in fp32, max |diff| 2.1e-06 (max |logit| 2.91)
+[PASS] 3 rotate_q: folded == activation in fp32, max |diff| 3.0e-06 (max |logit| 2.60)
+[PASS] 3b permute: MXFP8+cuDNN path, rel L2 folded-vs-activation 0.094; each vs fp32 reference: activation 0.108, folded 0.106 (difference = quantisation noise)
+[PASS] 3b rotate_h: MXFP8+cuDNN path, rel L2 folded-vs-activation 0.102; each vs fp32 reference: activation 0.104, folded 0.103 (difference = quantisation noise)
+[PASS] 3b rotate_q: MXFP8+cuDNN path, rel L2 folded-vs-activation 0.102; each vs fp32 reference: activation 0.107, folded 0.107 (difference = quantisation noise)
+[PASS] 4 R orthogonal for all 6 blocks x 3 variants (||RR^T-I|| < 1e-5), fast Hadamard == dense (max 3.7e-07), R differs per block
+[PASS] 5 causality on the real MXFP8+cuDNN path, all 9 configs: changing token t+1 leaves logits <= t bit-identical
+[INFO] 6 param table (block matrices per physical block = 3,145,728):
+   config          stored    trainable  block-trainable  non-emb train     fixed
+   base        44,636,672   44,636,672       18,874,368     18,881,024         0
+   untied      63,517,184   63,517,184       37,748,736     37,761,536         0
+   loop        44,642,816   44,642,816       18,874,368     18,887,168         0
+   scale       44,698,112   44,698,112       18,929,664     18,942,464         0
+   permute     44,648,960   44,642,816       18,874,368     18,887,168     6,144
+   rotate_h    44,645,888   44,642,816       18,874,368     18,887,168     3,072
+   rotate_q    46,215,680   44,642,816       18,874,368     18,887,168 1,572,864

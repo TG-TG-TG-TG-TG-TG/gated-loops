@@ -1,0 +1,16 @@
+[PASS] 1 gates = 1: gate_loop logits == loop logits with the same weights (max |diff| 0.0e+00, fp32)
+[PASS] 2 gates start at 0 and then pass 2 has no effect (changing every pass-2 norm gain: max |diff| 0.0e+00); gates = 0.5 changes the logits (max 1.59); every gate gets a non-zero gradient at 0 (min |g| 1.4e-04)
+[PASS] 3 gate update is exactly 30x the 1x control's (ratios 30.0000..30.0000, same grads, 3 steps); every other update identical; no weight decay on gates
+[PASS] 4 causality bit-exact on MXFP8+cuDNN with non-zero gates; trainable params gate_loop 44,642,828 = loop 44,642,816 + 12 (base 44,636,672)
+[PASS] unchanged vs results/model_pre_batch1.py.bak: base params 0e+00 logits 0e+00, loop params 0e+00 logits 0e+00, untied params 0e+00 logits 0e+00, scale params 0e+00 logits 0e+00, permute params 0e+00 logits 0e+00, rotate_h params 0e+00 logits 0e+00, rotate_q params 0e+00 logits 0e+00
+[PASS] unchanged vs results/model_pre_batch2.py.bak: base params 0e+00 logits 0e+00, loop params 0e+00 logits 0e+00, untied params 0e+00 logits 0e+00, scale params 0e+00 logits 0e+00, permute params 0e+00 logits 0e+00, rotate_h params 0e+00 logits 0e+00, rotate_q params 0e+00 logits 0e+00, sign params 0e+00 logits 0e+00, roth_attn params 0e+00 logits 0e+00, roth_mlp params 0e+00 logits 0e+00, loop_mup params 0e+00 logits 0e+00, scale_fast params 0e+00 logits 0e+00
+[PASS] unchanged vs results/model_pre_gatectl.py.bak: base params 0e+00 logits 0e+00, loop params 0e+00 logits 0e+00, rotate_h params 0e+00 logits 0e+00, gate_loop params 0e+00 logits 0e+00, gate_roth params 0e+00 logits 0e+00
+[PASS] unchanged vs results/model_pre_batch3.py.bak: base params 0e+00 logits 0e+00, loop params 0e+00 logits 0e+00, untied params 0e+00 logits 0e+00, rotate_h params 0e+00 logits 0e+00, sign params 0e+00 logits 0e+00, roth_mlp params 0e+00 logits 0e+00, gate_loop params 0e+00 logits 0e+00, gate_roth params 0e+00 logits 0e+00, gate_loop_lr1 params 0e+00 logits 0e+00, gate1_loop params 0e+00 logits 0e+00
+[PASS] base_gate1 gates=1 == base (diff 0.0); gates changed -> diff 1.606; params 44,636,684 = base + 12
+[PASS] base_gate1: min |grad gate| 6.1e-03; gate update ratio 30.0000-30.0000; block updates identical (0.0)
+[PASS] base_gate1: gates excluded from weight decay
+[PASS] unchanged vs results/model_pre_basectl.py.bak: base params 0e+00 logits 0e+00, loop params 0e+00 logits 0e+00, untied params 0e+00 logits 0e+00, scale params 0e+00 logits 0e+00, permute params 0e+00 logits 0e+00, rotate_h params 0e+00 logits 0e+00, rotate_q params 0e+00 logits 0e+00, sign params 0e+00 logits 0e+00, roth_attn params 0e+00 logits 0e+00, roth_mlp params 0e+00 logits 0e+00, loop_mup params 0e+00 logits 0e+00, scale_fast params 0e+00 logits 0e+00, gate_loop params 0e+00 logits 0e+00, gate_roth params 0e+00 logits 0e+00, gate_loop_lr1 params 0e+00 logits 0e+00, gate1_loop params 0e+00 logits 0e+00
+[PASS] base_init12 = base with Wo,W2 x 1/sqrt2 (max err 1.9e-09), rest identical (0.0), params 44,636,672 = 44,636,672
+[PASS] base_gate1 gates=1 == base (diff 0.0); gates changed -> diff 1.606; params 44,636,684 = base + 12
+[PASS] base_gate1: min |grad gate| 6.1e-03; gate update ratio 30.0000-30.0000; block updates identical (0.0)
+[PASS] base_gate1: gates excluded from weight decay
