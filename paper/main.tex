@@ -21,7 +21,7 @@
 \makeatother
 
 \title{Gated Loops: Learning How Much to Reuse Each Block}
-\author{Jakub Micha\l{}ek\\Independent researcher}
+\author{Jakub Micha\l{}ek\\Independent researcher\\\texttt{jakubmichalek405@gmail.com}}
 \date{December 2026}
 
 \begin{document}
@@ -350,12 +350,12 @@ loop at 160M with $9\times10^{-4}$, because at 40M it got worse with the larger 
 Base does prefer the larger rate: going from $6\times10^{-4}$ to $9\times10^{-4}$ changes its loss after 40M tokens by
 \V{LR40-base-9vs6} nats, which is enough to tie with gated loop at $6\times10^{-4}$ (\V{LR40-g6-b9}; seeds
 \V{LR40-g6-b9-seeds}). Gated loop gains more from the same change (\V{LR40-gate_loop-9vs6}; the paired difference of the two gains is \V{LR40-did}, seeds \V{LR40-did-seeds}), so at $9\times10^{-4}$ gated loop $-$ base
-is \V{LR40-9em4-gate_loop-base} (seeds \V{LR40-9em4-gate_loop-base-seeds}). Loop gets worse (\V{LR40-loop-9vs6}). So on the 40M screen gating also lets the looped model use a larger rate: with each model at its
+is \V{LR40-9em4-gate_loop-base} (seeds \V{LR40-9em4-gate_loop-base-seeds}). So the comparisons at
+$6\times10^{-4}$ in the rest of the paper, if anything, understate gated loop's lead over base at 40M tokens. Loop gets worse (\V{LR40-loop-9vs6}). Gating therefore also lets the looped model use a larger rate on the 40M screen: with each model at its
 best tested rate (\V{LR40-best-loop} for loop, \V{LR40-best-gate_loop} for gated loop), gated loop $-$ loop is \V{LR40-best-gate_loop-loop}
 (seeds \V{LR40-best-gate_loop-loop-seeds}), against \V{D40-gate_loop} at $6\times10^{-4}$. This is an observation at 40M tokens only, since we did not train loop at
 $9\times10^{-4}$ for 160M tokens.
-At $1.2\times10^{-3}$ base and gated loop are worse than at $9\times10^{-4}$ on every seed, and loop on average (one of its three seeds is better). So the comparisons at
-$6\times10^{-4}$ in the rest of the paper, if anything, understate gated loop's lead over base at 40M tokens. At 160M tokens both gain about the same from $9\times10^{-4}$ (base \V{LR160-base-9vs6}, gated loop
+At $1.2\times10^{-3}$ base and gated loop are worse than at $9\times10^{-4}$ on every seed, and loop on average (one of its three seeds is better). At 160M tokens both gain about the same from $9\times10^{-4}$ (base \V{LR160-base-9vs6}, gated loop
 \V{LR160-gate_loop-9vs6}), and gated loop $-$ base is \V{LR160-9em4-gate_loop-base} (seeds
 \V{LR160-9em4-gate_loop-base-seeds}), close to the \V{D160-gate_loop-base} at $6\times10^{-4}$. The larger rate helps both
 models but does not change their comparison at 160M.
